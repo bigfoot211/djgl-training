@@ -10,6 +10,38 @@ from email.message import EmailMessage
 import pandas as pd
 
 # ============================================================
+# 防伪码工具：码由“报告正文”哈希生成，正文一改即失效，教师可离线复算核验
+# ============================================================
+import hashlib
+
+DEF_CODE_MARKERS = ("防伪码 Verify Code:", "防伪码 Verify Code：", "Verify Code:")
+
+
+def djgl_code(core_text: str) -> str:
+    """由报告正文（不含防伪码行）生成 DJGL-XXXX-XXXX-XXXX-XXXX"""
+    h = hashlib.sha256(core_text.encode("utf-8")).hexdigest().upper()[:16]
+    return f"DJGL-{h[:4]}-{h[4:8]}-{h[8:12]}-{h[12:16]}"
+
+
+def verify_report_text(text: str):
+    """核验报告：切出防伪码行之前的正文，复算哈希与文中标注的码比对。
+    返回 (结论, 文中码, 复算码, 正文字数)；结论 ∈ pass / fail / no-code / empty"""
+    if not text or not text.strip():
+        return "empty", "", "", 0
+    idx, marker = -1, ""
+    for m in DEF_CODE_MARKERS:          # 取最靠前的那一处，避免“Verify Code:”把前缀切进正文
+        i = text.find(m)
+        if i >= 0 and (idx < 0 or i < idx):
+            idx, marker = i, m
+    if idx < 0:
+        return "no-code", "", "", 0
+    core = text[:idx].rstrip()
+    line = text[idx:].splitlines()[0]
+    claimed = line[len(marker):].strip().lstrip(":：").strip()
+    recomputed = djgl_code(core)
+    return ("pass" if claimed == recomputed else "fail"), claimed, recomputed, len(core)
+
+# ============================================================
 # 张老师吉祥物台词库（提前定义）
 # ============================================================
 MASCOT_QUOTES = [
@@ -1058,11 +1090,8 @@ if 'student_name' not in st.session_state:
     st.session_state.map_total = 0
     st.session_state.flow_score = 0
     st.session_state.start_time = datetime.datetime.now()
-    # 生成唯一防伪码
-    import hashlib, secrets
-    raw = f"{st.session_state.student_name}{st.session_state.student_id}{datetime.datetime.now()}{secrets.token_hex(8)}"
-    code = hashlib.sha256(raw.encode()).hexdigest().upper()[:16]
-    st.session_state.verify_code = f"DJGL-{code[:4]}-{code[4:8]}-{code[8:12]}-{code[12:16]}"
+    # 防伪码在生成报告时按正文内容计算（见“学习统计与提交”模块）
+    st.session_state.verify_code = ""
 
 # ============================================================
 # 侧边栏
@@ -1128,10 +1157,10 @@ with st.sidebar.expander(t("💬 和张老师聊天", "💬 Chat with Prof. Zhan
 # 模块导航
 modules_zh = ["📖 知识学习", "🌾 土地分类练习", "⚖️ 权属判断", "📐 面积计算实训",
               "🔢 调查流程排序", "🔍 宗地数据查询", "🗺️ 宗地图识别", "📝 综合测验",
-              "🧑🎓 学生能力画像", "📊 学习统计与提交", "ℹ️ 使用说明"]
+              "🧑🎓 学生能力画像", "📊 学习统计与提交", "🔐 报告核验（教师）", "ℹ️ 使用说明"]
 modules_en = ["📖 Knowledge", "🌾 Land Classification", "⚖️ Ownership", "📐 Area Calculation",
               "🔢 Survey Procedure", "🔍 Parcel Search", "🗺️ Parcel Map Quiz", "📝 Final Quiz",
-              "🧑🎓 Ability Portrait", "📊 My Scores & Report", "ℹ️ Help"]
+              "🧑🎓 Ability Portrait", "📊 My Scores & Report", "🔐 Report Check (Teacher)", "ℹ️ Help"]
 modules = modules_zh if st.session_state.lang == "zh" else modules_en
 module = st.sidebar.radio(t("功能模块", "Modules"), modules)
 
@@ -1616,8 +1645,6 @@ elif module.startswith("📊"):
     with c2:
         st.metric(t("📝 累计答题数", "📝 Questions Answered"), f"{total_answered} 题")
 
-    st.info(f"🔐 {t('本报告防伪码', 'Report Verification Code')}：**{st.session_state.verify_code}**")
-
     st.markdown("---")
     st.subheader(t("各模块得分", "Module Scores"))
 
@@ -1652,9 +1679,9 @@ elif module.startswith("📊"):
     p_summary_txt = "；".join(p_lines[1:]) if len(p_lines) > 1 else p_lines[0]
     p_adv_txt = "；".join(p_adv) if p_adv else "各维度保持练习，持续进步。"
 
-    # 生成报告文本
+    # 生成报告正文（先按正文内容算出防伪码，再拼出完整报告）
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    report = f"""地籍管理实训系统 学习报告
+    report_core = f"""地籍管理实训系统 学习报告
 ============================
 姓名 / Name: {name}
 班级 / Class: {cls}
@@ -1682,9 +1709,18 @@ elif module.startswith("📊"):
 综合运用 Quiz: {p_scores['quiz']} 分
 {p_summary_txt}
 成长建议 Growth Advice: {p_adv_txt}
-----------------------------
-防伪码 Verify Code: {st.session_state.verify_code}
-"""
+----------------------------"""
+    report_core = report_core.rstrip()
+    verify_code = djgl_code(report_core)
+    st.session_state.verify_code = verify_code
+    report = (report_core
+              + f"\n防伪码 Verify Code: {verify_code}\n"
+              + "本码由本报告正文内容哈希生成，正文任何改动都会导致核验失败；"
+                "教师可在侧边栏【🔐 报告核验】中粘贴全文复算比对。\n")
+
+    st.info(f"🔐 {t('本报告防伪码', 'Report Verification Code')}：**{verify_code}**  \n"
+            + t("该码由报告正文生成，正文一改即失效，可交教师复算核验。",
+                "Derived from the report body itself: any edit breaks the code."))
 
     st.markdown("---")
     st.subheader(t("提交给老师", "Submit to Teacher"))
@@ -1713,6 +1749,68 @@ elif module.startswith("📊"):
         st.code(report)
 
 # ============================================================
+# 模块11：报告核验（教师）
+# ============================================================
+elif module.startswith("🔐"):
+    st.header(t("🔐 学习报告核验（教师用）", "🔐 Report Verification"))
+
+    st.caption(t("防伪码由报告正文哈希生成：正文一字不改即通过，改一个字即判为伪造。学生把报告文本或 .txt 文件发来即可当场核验。",
+                 "The code is a hash of the report body: unchanged text passes, any edit fails."))
+
+    def _show_result(text):
+        res, claimed, recomputed, n = verify_report_text(text)
+        if res == "empty":
+            st.info(t("请先粘贴或上传学生发来的报告内容。", "Paste or upload the report first."))
+        elif res == "no-code":
+            st.warning(t("没找到“防伪码 Verify Code: ”这一行。请确认粘贴的是完整报告，含最后三行。",
+                         "Marker line not found. Make sure the whole report is pasted."))
+        elif res == "pass":
+            st.success(t(f"✅ 核验通过：{claimed}　正文字数 {n}，与防伪码完全一致，报告未被改动。",
+                         f"✅ Verified: {claimed}"))
+        else:
+            st.error(t("❌ 核验未通过：正文与所标防伪码不一致，报告可能被修改，或不是本系统生成。",
+                       "❌ Mismatch: the body does not match the code."))
+            st.markdown(t(f"- 文中标注：`{claimed}`\n- 按正文复算：`{recomputed}`",
+                          f"- claimed: `{claimed}`\n- recomputed: `{recomputed}`"))
+            st.caption(t("提示：2026 年 12 月 1 日之前生成的旧报告用的是随机码，无法复算，属正常不通过。",
+                         "Codes issued before 2026-12-01 were random and cannot be recomputed."))
+
+    tab_paste, tab_file = st.tabs([t("① 粘贴报告全文", "① Paste text"),
+                                   t("② 上传 .txt 报告", "② Upload .txt")])
+    with tab_paste:
+        vf_text = st.text_area(t("把报告整段粘进来，含最后的“防伪码 Verify Code:”行",
+                                 "Paste the whole report, including the last code line"),
+                               height=300, key="vf_paste_text")
+        if st.button(t("开始核验", "Verify"), type="primary", key="vf_btn_paste"):
+            _show_result(vf_text)
+    with tab_file:
+        up = st.file_uploader(t("选择学生发来的 .txt 报告", "Choose a .txt report"),
+                              type=["txt"], key="vf_file")
+        if up is not None:
+            try:
+                content = up.read().decode("utf-8", errors="replace")
+            except Exception as e:
+                content = ""
+                st.error(str(e))
+            if content:
+                _show_result(content)
+
+    st.markdown("---")
+    with st.expander(t("核验规则说明", "How it works")):
+        st.markdown(t("""
+- 防伪码 = 报告正文（“防伪码 Verify Code:”这一行之前的全部文字）的 SHA-256 前 16 位，排成 `DJGL-XXXX-XXXX-XXXX-XXXX`。
+- 姓名、学号、时间、各项得分、能力画像，任何一处被改动，码就对不上，核验即失败。
+- 核验不需要连数据库：拿到报告文本就能当场复算，转发、复制都可验。
+- 手工抄录、截图转文字时多一个空格或改一个标点都会不通过，建议直接转发 .txt 文件核验。
+""", """
+- Code = first 16 hex digits of SHA-256 of the report body (everything before the "Verify Code:" line).
+- Any change to name, ID, time, scores or portrait breaks the code.
+- No database is needed: the text itself is the proof.
+- Hand-retyping or OCR may add spaces and fail the check; forward the .txt file instead.
+"""))
+
+
+# ============================================================
 # 模块10：使用说明
 # ============================================================
 elif module.startswith("ℹ️"):
@@ -1739,6 +1837,7 @@ elif module.startswith("ℹ️"):
     - 🗺️ 宗地图识别：结合宗地图识别各类要素
     - 📝 综合测验：随机抽15题自动判分
     - 🧑🎓 学生能力画像：六维雷达图 + 卡通调查员画像 + 文字画像，随成绩成长
+    - 🔐 报告核验（教师）：粘贴或上传学生报告，按正文复算防伪码，判定真伪
     """,
     """
     **How to use:**
